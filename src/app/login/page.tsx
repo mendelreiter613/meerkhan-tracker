@@ -1,4 +1,4 @@
-import { login, signup } from './actions'
+import { cancelSignIn, login, signup, verifyCode } from './actions'
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
@@ -11,6 +11,42 @@ export default async function LoginPage({
 }) {
   const params = await searchParams
   const message = params?.message
+
+  if (params?.step === 'code') {
+    return (
+      <div className="flex h-screen w-full items-center justify-center px-4">
+        <div className="w-full max-w-sm">
+          {message && (
+            <div className="bg-muted text-sm text-center p-3 rounded-md text-foreground border border-border mb-4">
+              {message}
+            </div>
+          )}
+          <Card>
+            <CardHeader>
+              <CardTitle className="text-2xl">Enter your code</CardTitle>
+              <CardDescription>
+                Open your authenticator app and type the 6-digit code.
+              </CardDescription>
+            </CardHeader>
+            <CardContent>
+              <form className="grid gap-4">
+                <div className="grid gap-2">
+                  <Label htmlFor="code">Code</Label>
+                  <Input id="code" name="code" inputMode="numeric" autoComplete="one-time-code" maxLength={7} required autoFocus />
+                </div>
+                <button type="submit" formAction={verifyCode} className="inline-flex h-9 items-center justify-center rounded-md bg-primary px-4 py-2 text-sm font-medium text-primary-foreground shadow transition-colors hover:bg-primary/90 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50 w-full">
+                  Continue
+                </button>
+                <button type="submit" formAction={cancelSignIn} formNoValidate className="text-sm text-muted-foreground underline-offset-4 hover:underline">
+                  Use a different account
+                </button>
+              </form>
+            </CardContent>
+          </Card>
+        </div>
+      </div>
+    )
+  }
 
   return (
     <div className="flex h-screen w-full items-center justify-center px-4">

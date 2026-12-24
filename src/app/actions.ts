@@ -196,7 +196,9 @@ export async function updateReminderFrequency(frequencyDays: number) {
 
 export async function logout() {
   const supabase = await createClient()
-  await supabase.auth.signOut()
+  // This browser only. The default ("global") ended every session of the login: the person's
+  // phone, and their sessions in FairShare, Slice and Award Finder.
+  await supabase.auth.signOut({ scope: 'local' })
   revalidatePath('/', 'layout')
   redirect('/login')
 }
