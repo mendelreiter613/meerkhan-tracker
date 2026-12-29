@@ -90,7 +90,19 @@ export default function DashboardClient({ orders, agents, userEmail, isAdmin, re
   const [selectedOrderForTimeline, setSelectedOrderForTimeline] = useState<Order | null>(null)
   const [selectedOrderForRefund, setSelectedOrderForRefund] = useState<Order | null>(null)
   const [orderToEdit, setOrderToEdit] = useState<Order | null>(null)
+  const [refundError, setRefundError] = useState<string | null>(null)
+  const [editError, setEditError] = useState<string | null>(null)
   const [reminderFrequency, setReminderFrequency] = useState(String(reminderFrequencyDays))
+
+  const openRefundDialog = (order: Order) => {
+    setRefundError(null)
+    setSelectedOrderForRefund(order)
+  }
+
+  const openEditDialog = (order: Order) => {
+    setEditError(null)
+    setOrderToEdit(order)
+  }
 
   const handleReminderFrequencyChange = async (value: string | null) => {
     if (!value) return
@@ -104,7 +116,7 @@ export default function DashboardClient({ orders, agents, userEmail, isAdmin, re
     // Refund dialog instead of writing status-only (which would leave
     // amount_refunded — and the Total Refunded KPI — stuck at whatever it was).
     if (newStatus === 'refunded') {
-      setSelectedOrderForRefund(order)
+      openRefundDialog(order)
       return
     }
     await updateOrderStatus(order.id, newStatus)
@@ -113,8 +125,25 @@ export default function DashboardClient({ orders, agents, userEmail, isAdmin, re
   const handleRecordRefund = async (formData: FormData) => {
     if (!selectedOrderForRefund) return
     const amount = parseFloat(formData.get('amount_refunded') as string)
-    if (!Number.isFinite(amount) || amount < 0) return
-    await updateOrderRefund(selectedOrderForRefund.id, amount)
+    if (!Number.isFinite(amount) || amount < 0) {
+      setRefundError('Enter a valid refund amount.')
+      return
+    }
+
+    // Recording more than the order cost is always a mistake (usually a typo in
+    // the amount spent). Catch it here so the bad number never reaches the DB.
+    const spent = selectedOrderForRefund.amount_spent || 0
+    if (amount > spent) {
+      setRefundError(`Refund can't exceed the $${spent.toFixed(2)} spent on this order. Edit the order first if the amount spent is wrong.`)
+      return
+    }
+
+    const result = await updateOrderRefund(selectedOrderForRefund.id, amount)
+    if (result?.error) {
+      setRefundError(result.error)
+      return
+    }
+    setRefundError(null)
     setSelectedOrderForRefund(null)
   }
 
@@ -143,7 +172,7 @@ export default function DashboardClient({ orders, agents, userEmail, isAdmin, re
     const rows = filteredOrders.map((o) => [
       `"${o.item_name.replace(/"/g, '""')}"`,
       `"${(o.agents?.name || '').replace(/"/g, '""')}"`,
-      `"${o.order_number || ''}"`,
+      `"${(o.order_number || '').replace(/"/g, '""')}"`,
       o.amount_spent || 0,
       o.amount_refunded || 0,
       o.status,
@@ -168,7 +197,10 @@ export default function DashboardClient({ orders, agents, userEmail, isAdmin, re
     const agentOrders = orders.filter((o) => o.agent_id === agent.id)
     const totalSpent = agentOrders.reduce((sum, o) => sum + (o.amount_spent || 0), 0)
     const totalRefunded = agentOrders.reduce((sum, o) => sum + (o.amount_refunded || 0), 0)
-    const pendingRecovery = totalSpent - totalRefunded
+    const pendingRecovery = agentOrders.reduce(
+      (sum, o) => sum + Math.max((o.amount_spent || 0) - (o.amount_refunded || 0), 0),
+      0
+    )
 
     return {
       ...agent,
@@ -182,7 +214,14 @@ export default function DashboardClient({ orders, agents, userEmail, isAdmin, re
   // 2. Added derived metrics for the top dashboard cards
   const totalSpent = orders.reduce((acc, order) => acc + (order.amount_spent || 0), 0)
   const totalRefunded = orders.reduce((acc, order) => acc + (order.amount_refunded || 0), 0)
-  const pendingRefunds = totalSpent - totalRefunded
+  // Summed per order rather than as totalSpent - totalRefunded: an order
+  // refunded for more than it cost would otherwise net against other orders and
+  // hide money that is still owed. Matches the "Pending Refund" filter, which
+  // also compares order by order.
+  const pendingRefunds = orders.reduce(
+    (acc, order) => acc + Math.max((order.amount_spent || 0) - (order.amount_refunded || 0), 0),
+    0
+  )
   const attentionCount = orders.filter((order) => getOrderReminder(order) !== null).length
 
   return (
@@ -457,10 +496,10 @@ export default function DashboardClient({ orders, agents, userEmail, isAdmin, re
                                   <DropdownMenuItem onClick={() => setSelectedOrderForTimeline(order)} className="gap-2 cursor-pointer">
                                     <History className="h-4 w-4" /> History
                                   </DropdownMenuItem>
-                                  <DropdownMenuItem onClick={() => setSelectedOrderForRefund(order)} className="gap-2 cursor-pointer">
+                                  <DropdownMenuItem onClick={() => openRefundDialog(order)} className="gap-2 cursor-pointer">
                                     <DollarSign className="h-4 w-4" /> Record Refund
                                   </DropdownMenuItem>
-                                  <DropdownMenuItem onClick={() => setOrderToEdit(order)} className="gap-2 cursor-pointer">
+                                  <DropdownMenuItem onClick={() => openEditDialog(order)} className="gap-2 cursor-pointer">
                                     <Edit2 className="h-4 w-4" /> Edit
                                   </DropdownMenuItem>
                                   <DropdownMenuItem
@@ -522,7 +561,7 @@ export default function DashboardClient({ orders, agents, userEmail, isAdmin, re
             </Dialog>
 
             {/* Record Refund Dialog */}
-            <Dialog open={!!selectedOrderForRefund} onOpenChange={(open) => !open && setSelectedOrderForRefund(null)}>
+            <Dialog open={!!selectedOrderForRefund} onOpenChange={(open) => { if (!open) { setSelectedOrderForRefund(null); setRefundError(null) } }}>
               <DialogContent className="sm:max-w-[400px]">
                 <DialogHeader>
                   <DialogTitle>Record Refund</DialogTitle>
@@ -541,6 +580,7 @@ export default function DashboardClient({ orders, agents, userEmail, isAdmin, re
                         type="number"
                         step="0.01"
                         min="0"
+                        max={selectedOrderForRefund?.amount_spent || undefined}
                         defaultValue={
                           selectedOrderForRefund?.amount_refunded ||
                           selectedOrderForRefund?.amount_spent ||
@@ -549,7 +589,13 @@ export default function DashboardClient({ orders, agents, userEmail, isAdmin, re
                         placeholder="0.00"
                         required
                       />
+                      <p className="text-xs text-muted-foreground">
+                        Spent on this order: ${(selectedOrderForRefund?.amount_spent || 0).toFixed(2)}
+                      </p>
                     </div>
+                    {refundError && (
+                      <p className="text-sm font-medium text-destructive">{refundError}</p>
+                    )}
                   </div>
                   <DialogFooter>
                     <Button type="submit" className="w-full sm:w-auto">Save Refund</Button>
@@ -559,17 +605,21 @@ export default function DashboardClient({ orders, agents, userEmail, isAdmin, re
             </Dialog>
 
             {/* Edit Order Dialog */}
-            <Dialog open={!!orderToEdit} onOpenChange={(open) => !open && setOrderToEdit(null)}>
+            <Dialog open={!!orderToEdit} onOpenChange={(open) => { if (!open) { setOrderToEdit(null); setEditError(null) } }}>
               <DialogContent className="sm:max-w-[425px]">
                 <DialogHeader>
                   <DialogTitle>Edit Order</DialogTitle>
                   <DialogDescription>Update details for this order.</DialogDescription>
                 </DialogHeader>
                 <form action={async (formData) => {
-                  if (orderToEdit) {
-                    await editOrder(orderToEdit.id, formData)
-                    setOrderToEdit(null)
+                  if (!orderToEdit) return
+                  const result = await editOrder(orderToEdit.id, formData)
+                  if (result?.error) {
+                    setEditError(result.error)
+                    return
                   }
+                  setEditError(null)
+                  setOrderToEdit(null)
                 }}>
                   <div className="grid gap-4 py-4">
                     <div className="grid gap-2">
@@ -586,22 +636,29 @@ export default function DashboardClient({ orders, agents, userEmail, isAdmin, re
                         <Input key={`${orderToEdit?.id}-spent`} id="edit_amount_spent" name="amount_spent" type="number" step="0.01" min="0" defaultValue={orderToEdit?.amount_spent || ''} />
                       </div>
                       <div className="grid gap-2">
-                        <Label htmlFor="edit_agent_id">Agent</Label>
-                        <Select name="agent_id" defaultValue={orderToEdit?.agent_id || 'none'} items={{ none: 'None', ...agentItems }}>
-                          <SelectTrigger>
-                            <SelectValue placeholder="Select..." />
-                          </SelectTrigger>
-                          <SelectContent>
-                            <SelectItem value="none">None</SelectItem>
-                            {agents.map((agent) => (
-                              <SelectItem key={agent.id} value={agent.id}>
-                                {agent.name}
-                              </SelectItem>
-                            ))}
-                          </SelectContent>
-                        </Select>
+                        <Label htmlFor="edit_amount_refunded">Amount Refunded ($)</Label>
+                        <Input key={`${orderToEdit?.id}-refunded`} id="edit_amount_refunded" name="amount_refunded" type="number" step="0.01" min="0" defaultValue={orderToEdit?.amount_refunded || ''} />
                       </div>
                     </div>
+                    <div className="grid gap-2">
+                      <Label htmlFor="edit_agent_id">Agent</Label>
+                      <Select name="agent_id" defaultValue={orderToEdit?.agent_id || 'none'} items={{ none: 'None', ...agentItems }}>
+                        <SelectTrigger>
+                          <SelectValue placeholder="Select..." />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="none">None</SelectItem>
+                          {agents.map((agent) => (
+                            <SelectItem key={agent.id} value={agent.id}>
+                              {agent.name}
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    </div>
+                    {editError && (
+                      <p className="text-sm font-medium text-destructive">{editError}</p>
+                    )}
                   </div>
                   <DialogFooter>
                     <Button type="submit" className="w-full sm:w-auto">Save Changes</Button>

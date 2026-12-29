@@ -2,6 +2,7 @@ import { google } from '@ai-sdk/google'
 import { streamText, tool, convertToModelMessages, stepCountIs } from 'ai'
 import { z } from 'zod'
 import { createClient } from '@/utils/supabase/server'
+import type { Order } from '@/types/database'
 
 // Allow streaming responses up to 30 seconds
 export const maxDuration = 30
@@ -81,7 +82,26 @@ Always be concise, helpful, and friendly.`
             updated_at: new Date().toISOString(),
           }
           if (status) updates.status = status
-          if (amountRefunded !== undefined) updates.amount_refunded = amountRefunded
+          if (amountRefunded !== undefined) {
+            // Never let a refund exceed the order's own spend: the phantom
+            // credit would net against other orders and understate what is
+            // still pending. Hand the mismatch back so the model asks first.
+            const { data: existing, error: fetchError } = await supabase
+              .from('orders')
+              .select('amount_spent')
+              .eq('id', orderId)
+              .eq('user_id', userId)
+              .single()
+            if (fetchError || !existing) return { error: 'Order not found' }
+
+            const spent = Number(existing.amount_spent || 0)
+            if (amountRefunded > spent) {
+              return {
+                error: `Refund of $${amountRefunded.toFixed(2)} exceeds the $${spent.toFixed(2)} spent on this order. Confirm the correct amounts with the user before recording it.`
+              }
+            }
+            updates.amount_refunded = amountRefunded
+          }
           
           const { data, error } = await supabase.from('orders').update(updates).eq('id', orderId).eq('user_id', userId).select()
           if (error) return { error: error.message }
@@ -119,9 +139,10 @@ Always be concise, helpful, and friendly.`
             .eq('user_id', userId)
             .neq('status', 'refunded')
 
-          const { data, error } = await query
+          const { data: rawData, error } = await query
           if (error) return { error: error.message }
-          if (!data || data.length === 0) return { matches: [], message: 'No pending non-refunded orders found.' }
+          const data = (rawData || []) as unknown as Order[]
+          if (data.length === 0) return { matches: [], message: 'No pending non-refunded orders found.' }
 
           // Score and rank candidate orders
           const ranked = data.map((order) => {
@@ -138,7 +159,7 @@ Always be concise, helpful, and friendly.`
               itemName: order.item_name,
               orderNumber: order.order_number,
               amountSpent: spent,
-              agentName: order.agents?.[0]?.name || 'No Agent',
+              agentName: order.agents?.name || 'No Agent',
               currentStatus: order.status,
               amountDifference: diff,
               matchScore: Math.max(0, Math.round(score))

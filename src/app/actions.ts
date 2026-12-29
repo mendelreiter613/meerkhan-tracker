@@ -102,6 +102,23 @@ export async function updateOrderRefund(orderId: string, amount: number) {
   if (!user) return { error: 'Not authenticated' }
   if (!Number.isFinite(amount) || amount < 0) return { error: 'Refund amount must be a non-negative number' }
 
+  // A refund can never exceed what was spent on the order. An over-refund
+  // creates a phantom credit that nets against other orders in the Pending
+  // Refunds totals, hiding money that is still owed.
+  const { data: order, error: fetchError } = await supabase
+    .from('orders')
+    .select('amount_spent')
+    .eq('id', orderId)
+    .eq('user_id', user.id)
+    .single()
+
+  if (fetchError || !order) return { error: 'Order not found' }
+
+  const spent = Number(order.amount_spent || 0)
+  if (amount > spent) {
+    return { error: `Refund of $${amount.toFixed(2)} exceeds the $${spent.toFixed(2)} spent on this order. Fix the amount spent first if that is what is wrong.` }
+  }
+
   const { error } = await supabase
     .from('orders')
     .update({ amount_refunded: amount, status: 'refunded', updated_at: new Date().toISOString() })
@@ -130,10 +147,15 @@ export async function editOrder(orderId: string, formData: FormData) {
   const item_name = (formData.get('item_name') as string || '').trim()
   const order_number = formData.get('order_number') as string
   const amount_spent = parseFloat(formData.get('amount_spent') as string) || 0
+  const amount_refunded = parseFloat(formData.get('amount_refunded') as string) || 0
   const agent_id = formData.get('agent_id') as string
 
   if (!item_name) return { error: 'Item name is required' }
   if (amount_spent < 0) return { error: 'Amount spent cannot be negative' }
+  if (amount_refunded < 0) return { error: 'Amount refunded cannot be negative' }
+  if (amount_refunded > amount_spent) {
+    return { error: `Amount refunded ($${amount_refunded.toFixed(2)}) cannot exceed amount spent ($${amount_spent.toFixed(2)})` }
+  }
 
   const { error } = await supabase
     .from('orders')
@@ -141,6 +163,7 @@ export async function editOrder(orderId: string, formData: FormData) {
       item_name,
       order_number,
       amount_spent,
+      amount_refunded,
       agent_id: agent_id === 'none' ? null : (agent_id || null),
       updated_at: new Date().toISOString()
     })
